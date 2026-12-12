@@ -16,7 +16,9 @@ SUDO_LOOP_PID=$!
 # own mid-script if sudo cache expires during a long install (set -e inside
 # the subshell catches it), so the kill must tolerate a dead PID — without
 # the `2>/dev/null || true`, ERR trap fires after a clean run.
-trap 'kill "$SUDO_LOOP_PID" 2>/dev/null || true' EXIT
+# Also removes the SSH askpass helper (set further down), in case the script
+# stops between making it and the end of the SSH key section.
+trap 'kill "$SUDO_LOOP_PID" 2>/dev/null || true; rm -f -- "${ASKPASS_HELPER:-}" 2>/dev/null || true' EXIT
 
 SCRIPTSDIR="$HOME/scripts"
 
@@ -94,6 +96,150 @@ github_ssh_ok() {
 prompt_yes_no() {
   read -rp "$1 [y/N] " ans < /dev/tty
   [[ $ans =~ ^[Yy]$ ]]
+}
+
+# `-y -P ""` succeeds only on a key with no passphrase.
+key_has_no_passphrase() {
+  ssh-keygen -y -P "" -f "$1" >/dev/null 2>&1
+}
+
+have_tty() {
+  { : </dev/tty; } 2>/dev/null
+}
+
+# UNTESTED on a fresh machine: see README.md, "SSH key passphrase: untested on a fresh machine".
+# --- SSH key passphrase, asked once (owner's decision 2026-12-12)
+# One passphrase protects every key this script creates or loads. It's read
+# from /dev/tty without echo (so the README's `| tee` never sees it), kept in
+# an unexported shell variable, and handed to ssh-keygen / ssh-add through an
+# askpass helper: SSH_ASKPASS, SSH_ASKPASS_REQUIRE=force and
+# BOOTSTRAP_SSH_PASSPHRASE are set on those command lines only. Never an
+# argument (-N/-P), never a file that holds it.
+# Known limit: while one of those commands runs, the passphrase is in its
+# environment, readable by other processes of the same user.
+# SSH_ASKPASS_REQUIRE needs OpenSSH 8.4+. Older: each command asks per key.
+_ssh_pass=""
+ASKPASS_HELPER=""
+
+ssh_ask_once_supported() {
+  if [[ -z "${_ssh_ask_once:-}" ]]; then
+    local maj min
+    read -r maj min <<<"$(ssh -V 2>&1 | sed -nE 's/^OpenSSH_([0-9]+)\.([0-9]+).*/\1 \2/p')"
+    if [[ -n "${maj:-}" ]] && (( maj > 8 || (maj == 8 && ${min:-0} >= 4) )); then
+      _ssh_ask_once=1
+    else
+      _ssh_ask_once=0
+      echo "⚠️  OpenSSH older than 8.4: ssh-keygen and ssh-add ask for each key's passphrase themselves."
+    fi
+  fi
+  [[ $_ssh_ask_once -eq 1 ]]
+}
+
+# Asks only the first time it's called; an empty answer or a mismatched
+# confirmation is asked again.
+ask_ssh_passphrase() {
+  if [[ -n "${_ssh_pass:-}" ]]; then return 0; fi
+  local p1 p2
+  echo "[+] One passphrase protects every SSH key this script creates or loads. It's asked once."
+  while :; do
+    printf 'SSH key passphrase: ' >/dev/tty
+    IFS= read -rs p1 </dev/tty || { echo "❌ Could not read the passphrase." >&2; exit 1; }
+    printf '\n' >/dev/tty
+    if [[ -z "$p1" ]]; then
+      echo "⚠️  An empty passphrase is not accepted."
+      continue
+    fi
+    printf 'Same passphrase again: ' >/dev/tty
+    IFS= read -rs p2 </dev/tty || { echo "❌ Could not read the passphrase." >&2; exit 1; }
+    printf '\n' >/dev/tty
+    if [[ "$p1" == "$p2" ]]; then break; fi
+    echo "⚠️  The passphrases don't match; try again."
+  done
+  _ssh_pass=$p1
+}
+
+# The helper holds no secret: it prints BOOTSTRAP_SSH_PASSPHRASE from the
+# environment of the ssh-keygen/ssh-add that runs it. ssh-add's retry prompt
+# ("Bad passphrase, try again for …") gets nothing, so ssh-add gives up
+# instead of retrying forever.
+make_askpass_helper() {
+  if [[ -n "$ASKPASS_HELPER" ]]; then return 0; fi
+  ASKPASS_HELPER=$(mktemp "${TMPDIR:-/tmp}/bootstrap-askpass.XXXXXX")
+  chmod 700 "$ASKPASS_HELPER"
+  cat >"$ASKPASS_HELPER" <<'EOF'
+#!/bin/sh
+case "$1" in "Bad passphrase"*) exit 1 ;; esac
+printf '%s\n' "$BOOTSTRAP_SSH_PASSPHRASE"
+EOF
+}
+
+# Drop the passphrase and the helper once the keys are created and loaded.
+# The EXIT trap removes the helper too, if the script stops before this.
+ssh_passphrase_forget() {
+  unset _ssh_pass
+  if [[ -n "$ASKPASS_HELPER" ]]; then rm -f -- "$ASKPASS_HELPER"; fi
+  ASKPASS_HELPER=""
+}
+
+# Create an ed25519 key WITH a passphrase (same rule as chezmoi's
+# generate-ssh-keys). No terminal at all: stop before creating anything;
+# without /dev/tty ssh-keygen reads stdin and makes a key with an empty
+# passphrase.
+new_ssh_key() {
+  local key=$1
+  if ! have_tty; then
+    echo "❌ No terminal to ask for a passphrase for $key. Run bootstrap from a terminal." >&2
+    exit 1
+  fi
+  if ssh_ask_once_supported; then
+    ask_ssh_passphrase
+    make_askpass_helper
+    SSH_ASKPASS="$ASKPASS_HELPER" SSH_ASKPASS_REQUIRE=force BOOTSTRAP_SSH_PASSPHRASE="$_ssh_pass" \
+      ssh-keygen -t ed25519 -C "leoric@$(hostname)" -f "$key" \
+      || { echo "❌ ssh-keygen could not create $key." >&2; exit 1; }
+  else
+    # ssh-keygen asks on /dev/tty and accepts an empty answer, so ask again
+    # with -p until there is one. `|| true`: -p exits 1 on a mismatched
+    # confirmation; the loop just asks again.
+    ssh-keygen -t ed25519 -C "leoric@$(hostname)" -f "$key" \
+      || { echo "❌ ssh-keygen could not create $key." >&2; exit 1; }
+    while key_has_no_passphrase "$key"; do
+      echo "⚠️  $key needs a passphrase; an empty one is not accepted."
+      ssh-keygen -p -f "$key" >/dev/null || true
+    done
+  fi
+  if key_has_no_passphrase "$key"; then
+    echo "❌ $key was created without a passphrase. Add one (ssh-keygen -p -f $key), then re-run." >&2
+    exit 1
+  fi
+}
+
+# Is this key in the agent? Match by fingerprint (from the .pub): `ssh-add -l`
+# lists keys by comment, not path. No fingerprint: say no, so it's added.
+key_in_agent() {
+  local fp
+  fp=$(ssh-keygen -lf "$1.pub" 2>/dev/null | awk '{print $2}')
+  [[ -n "$fp" ]] || return 1
+  grep -qF -- "$fp" <<<"$(ssh-add -l 2>/dev/null || true)"
+}
+
+# Load a key with the passphrase asked once. A key without a passphrase loads
+# without asking. A key the passphrase doesn't open (an older key with its
+# own) falls back to a plain ssh-add on the terminal; a failure there stops
+# the script, as before.
+add_key_to_agent() {
+  local key=$1
+  if ! key_has_no_passphrase "$key" && have_tty && ssh_ask_once_supported; then
+    ask_ssh_passphrase
+    make_askpass_helper
+    if SSH_ASKPASS="$ASKPASS_HELPER" SSH_ASKPASS_REQUIRE=force BOOTSTRAP_SSH_PASSPHRASE="$_ssh_pass" \
+        ssh-add "$key"; then
+      return 0
+    fi
+    echo "⚠️  $key doesn't open with that passphrase; ssh-add asks for its own."
+  fi
+  # set -e alone would stop silently here: the ERR trap doesn't fire inside functions.
+  ssh-add "$key" || { echo "❌ Could not load $key into the agent." >&2; exit 1; }
 }
 
 # Report SSH reachability as "<sshd_active> <port22>" e.g. "active open" /
@@ -298,9 +444,12 @@ echo "[+] Setting up SSH key for GitHub..."
 # Generate the GitHub-specific SSH key if it doesn't exist
 if [ ! -f "$SSH_KEY_PATH" ]; then
   echo "[+] Generating new SSH key at $SSH_KEY_PATH..."
-  ssh-keygen -t ed25519 -C "leoric@$(hostname)" -f "$SSH_KEY_PATH" -N ""
+  new_ssh_key "$SSH_KEY_PATH"
 else
   echo "[✓] SSH key already exists at $SSH_KEY_PATH"
+  if key_has_no_passphrase "$SSH_KEY_PATH"; then
+    echo "⚠️  $SSH_KEY_PATH has no passphrase. Add one: ssh-keygen -p -f $SSH_KEY_PATH"
+  fi
 fi
 
 # Generate the canonical personal SSH key (idempotent; only if missing).
@@ -308,9 +457,12 @@ fi
 # downstream assume this exists.
 if [ ! -f "$PERSONAL_KEY_PATH" ]; then
   echo "[+] Generating personal SSH key at $PERSONAL_KEY_PATH..."
-  ssh-keygen -t ed25519 -C "leoric@$(hostname)" -f "$PERSONAL_KEY_PATH" -N ""
+  new_ssh_key "$PERSONAL_KEY_PATH"
 else
   echo "[✓] Personal SSH key already exists at $PERSONAL_KEY_PATH"
+  if key_has_no_passphrase "$PERSONAL_KEY_PATH"; then
+    echo "⚠️  $PERSONAL_KEY_PATH has no passphrase. Add one: ssh-keygen -p -f $PERSONAL_KEY_PATH"
+  fi
 fi
 
 # Add to ssh-agent
@@ -319,19 +471,21 @@ if [[ -z "${SSH_AUTH_SOCK:-}" || ! -S "$SSH_AUTH_SOCK" ]]; then
   eval "$(ssh-agent -s)" >/dev/null
 fi
 
-# Add both keys if not already loaded
-if ! ssh-add -l 2>/dev/null | grep -q "$SSH_KEY_PATH"; then
+# Add both keys if not already loaded (matched by fingerprint)
+if ! key_in_agent "$SSH_KEY_PATH"; then
   echo "[+] Adding SSH key to agent: $SSH_KEY_PATH"
-  ssh-add "$SSH_KEY_PATH"
+  add_key_to_agent "$SSH_KEY_PATH"
 else
   echo "[✓] SSH key already loaded in agent"
 fi
-if ! ssh-add -l 2>/dev/null | grep -q "$PERSONAL_KEY_PATH"; then
+if ! key_in_agent "$PERSONAL_KEY_PATH"; then
   echo "[+] Adding personal SSH key to agent: $PERSONAL_KEY_PATH"
-  ssh-add "$PERSONAL_KEY_PATH"
+  add_key_to_agent "$PERSONAL_KEY_PATH"
 else
   echo "[✓] Personal SSH key already loaded in agent"
 fi
+# Keys made and loaded: the passphrase and its helper aren't needed anymore.
+ssh_passphrase_forget
 
 # Ensure SSH config for GitHub uses this key
 SSH_CONFIG_ENTRY=$(cat <<EOF
