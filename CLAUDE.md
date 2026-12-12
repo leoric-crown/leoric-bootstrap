@@ -63,28 +63,17 @@ The contract: a re-run on an already-provisioned box changes nothing that's alre
 - **First-init branch:** `DOTFILES_BRANCH=<branch>` as an env var; it's ignored once chezmoi is initialized.
 - **bash 3.2:** a fresh Mac runs this with `/bin/bash` 3.2. With `set -u`, an empty `"${arr[@]}"` is an unbound-variable error there, so use `${arr[@]+"${arr[@]}"}`.
 
-## Cruft deleted 2026-05-13
-
-80 lines of Fedora desktop polish removed in one pass (PIA installer hunt, GNOME extension `xdg-open` prompts, fastfetch/neofetch branch, NVIDIA driver hint, COSMIC DE hint). Easily recreated via git history if ever needed; out of scope for the curl-pipe contract.
-
 ## OS branches
 
 ### Active targets
 
-- **Fedora (dnf)** — current desktop; transitioning to Omarchy
-- **Arch (pacman)** — for Omarchy; currently stub-quality, gets fleshed out on Omarchy day-one (in chezmoi, not here)
-- **Darwin (brew)** — for Macbook Neo arrival; currently untested per L270's "macOS not tested yet" comment
+- **Arch (pacman)** — Omarchy: leoric-ws, leoric-hp
+- **Darwin (brew)** — leomba (verified 2026-05-14)
+- **Fedora (dnf)** — predora, dormant
 
 ### Passive / unmaintained
 
 - **apt** — Debian/Ubuntu/WSL. WSL was the only recent consumer (now EPAM-gone), but keeping the branch is cheap insurance for Ubuntu VMs, Raspberry Pi setups, loaned-laptop scenarios. Don't actively maintain; don't delete.
-
-## Refactor checklist
-
-- [x] Add Claude Code provisioning block after the SSH/gh dance — **done 2026-05-14**. Uses the cross-platform official installer at `https://claude.ai/install.sh` (download-then-exec), then `claude login` for device-code auth. Plugin replay happens automatically via chezmoi's `run_onchange_install-claude-plugins.sh.tmpl` once `claude` is on PATH + authed.
-- [x] Delete desktop-polish cruft (80 lines) — done 2026-05-13.
-- [x] Drop ansible invocation + ansible clone/sync + `SKIP_ANSIBLE` arg-parser — done 2026-05-13.
-- [x] Verify Darwin branch on Macbook Air M5 (Tahoe 26.5) — **done 2026-05-14**. Fixed three bugs (hardcoded brew prefix via `uname -m`, NONINTERACTIVE=1, shellenv outside the install-conditional). Also fixed: resilient EXIT trap kill (sudo keepalive can die naturally on long brew installs), download-then-exec recommended entry point (curl-pipe-bash scrambled execution when brew consumed stdin), helper menu now selective (Pi keys cross-platform, Samba + BitLocker Linux-only).
 
 ## Don't
 
@@ -97,6 +86,5 @@ The contract: a re-run on an already-provisioned box changes nothing that's alre
 
 ## Related repos
 
-- `~/ansible/` — being sunset. Bootstrap currently invokes it (L262-274); refactor drops this invocation.
-- `~/.local/share/chezmoi/` — provisioning destination. `chezmoi apply` runs the `run_onchange_*.sh.tmpl` scripts that will replace the ansible role logic.
+- `~/.local/share/chezmoi/` — provisioning destination. `chezmoi apply` runs the `run_onchange_*.sh.tmpl` scripts that replaced the ansible roles (the `~/ansible/` repos are gone).
 - `~/scripts/` (`leoric-scripts` repo) — host of helper scripts referenced by the helper menu (Pi/Samba/BitLocker tooling).
