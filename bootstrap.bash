@@ -673,9 +673,10 @@ if ! chezmoi update --apply=false; then
 fi
 
 # Show which run-scripts this apply will execute. install-packages is the
-# heavy one: on Arch it runs `pacman -Syu`, which must never happen behind
-# the back of a box whose packages are deliberately frozen (leoric-ws, until
-# its Quattro upgrade). On a box chezmoi has provisioned before, it only
+# heavy one: it installs packages with sudo (on plain Arch `pacman -Syu`;
+# on Omarchy 4 `pacman -S --needed` with no upgrade, since Omarchy owns the
+# system upgrade), which should never happen unannounced on a box that is
+# already set up. On a box chezmoi has provisioned before, it only
 # runs when someone changed it upstream, so ask (default: no). A first
 # provision doesn't ask; installing packages is the point.
 pending_scripts="$(chezmoi status --include=scripts 2>/dev/null | awk '{print $NF}' || true)"

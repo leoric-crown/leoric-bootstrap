@@ -64,7 +64,7 @@ One passphrase protects both keys. On a fresh machine it's typed twice in total 
 
 ## Safe to re-run on any machine (2026-11-16)
 
-The contract: a re-run on an already-provisioned box changes nothing that's already right, and never does anything destructive. Targets: leoric-ws (Omarchy 3.x, **packages frozen**), leoric-hp (Omarchy 4.x), leomba (macOS), predora (Fedora). What enforces it:
+The contract: a re-run on an already-provisioned box changes nothing that's already right, and never does anything destructive. Targets: leoric-ws and leoric-hp (Omarchy 4.x; leoric-ws left 3.x on 2026-11-29, so no box has frozen packages any more), leomba (macOS), predora (Fedora). What enforces it:
 
 - **Packages:** the index is refreshed lazily, only before an install that's actually needed. Arch never does a bare `pacman -Sy` (that's a partial upgrade); installs use `pacman -Syu --needed`. A box with git/curl/sudo/gh already present never touches the package manager.
 - **gsettings dark theme** is skipped on Omarchy (either generation); its theme system owns gtk-theme/color-scheme.
